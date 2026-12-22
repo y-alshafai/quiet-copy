@@ -4,6 +4,15 @@ Quiet Copy remembers what you copy, so you can find it and paste it again. It ke
 
 Everything stays on your PC. There is no account, telemetry or internet connection.
 
+![Quiet Copy in the light theme: the side panel with clip types, tags and apps, and the list of clips](docs/light.png)
+
+<p>
+  <img src="docs/dark.png" width="49%" alt="The same window in the dark theme">
+  <img src="docs/tags.png" width="49%" alt="The menu of a tag: rename, change colour, remove">
+</p>
+
+The clips in these pictures are invented.
+
 ## Download
 
 Download the ZIP from [Releases](https://github.com/y-alshafai/quiet-copy/releases/latest), extract it to a folder you will keep and open `QuietCopy.exe`. It needs Windows 11 on an ARM PC and does not run on Intel or AMD PCs. The program is not signed, so Windows may ask you to confirm before it opens.

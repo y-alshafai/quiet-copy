@@ -429,17 +429,18 @@ mod tests {
         let mut px = vec![0; (w * h * 4) as usize];
         unsafe { c.CopyPixels(std::ptr::null(), w * 4, &mut px).unwrap(); }
         let add = |text: &str, app: &str, ago: i64, note: &str, star: bool, tags: &[&str]| { s.add(&Clip { text: text.into(), app: app.into(), note: note.into(), starred: star, tags: tags.iter().map(|t| t.to_string()).collect(), created: t - ago, used: t - ago, kind: if text.starts_with("C:\\") { Kind::Files } else { Kind::Text }, ..Default::default() }).unwrap(); };
-        add("Launch review · Friday, 10:00. Check signups, review feedback, agree on next steps.", "notepad", 20, "Bring the weekly signup chart", true, &["work"]);
-        add("https://developer.mozilla.org/en-US/docs/Web/CSS/grid", "msedge", 200, "", true, &["code"]);
-        s.add(&Clip { kind: Kind::Image, image: Some(crate::sys::encode_png(&px, w, h).unwrap()), w: w as i32, h: h as i32, app: "SnippingTool".into(), tags: vec!["ideas".into()], created: t - 400, used: t - 400, ..Default::default() }).unwrap();
-        add("export function formatPrice(amount: number, currency = \"USD\"): string {\n  const f = new Intl.NumberFormat(\"en\", { style: \"currency\", currency });\n  return f.format(amount);\n}", "notepad", 900, "", false, &["code"]);
-        add("#E4572E", "msedge", 1500, "", false, &["ideas"]);
-        add("demo@example.com", "msedge", 2400, "", false, &["personal"]);
-        add("Tr0ub4dor&3x", "notepad", 3000, "", false, &[]);
-        add("مرحبا بك، هذا نص عربي طويل للتجربة والبحث في سجل الحافظة", "msedge", 90_000, "", false, &["personal"]);
-        add("C:\\Users\\Demo\\Report 2026.pdf\nC:\\Users\\Demo\\Figures.xlsx", "explorer", 91_000, "", false, &["work"]);
-        add("Le théorème de Pythagore : dans un triangle rectangle, le carré de l’hypoténuse est égal à la somme des carrés des deux autres côtés.", "msedge", 95_000, "", false, &[]);
-        for i in 0..std::env::var("BG_COUNT").map_or(60, |n| n.parse().unwrap()) { add(&format!("Sample note number {i}: a good launch starts with a small group of readers."), "notepad", 200_000 + i * 9000, "", false, &[]); }
+        s.db.execute("DELETE FROM tags", []).unwrap();
+        add("Tomato soup: 1 kg tomatoes, 1 onion, 2 cloves of garlic, basil, olive oil", "notepad", 20, "Serves four", true, &["recipes"]);
+        add("https://www.rust-lang.org/learn", "msedge", 200, "", true, &["reading"]);
+        s.add(&Clip { kind: Kind::Image, image: Some(crate::sys::encode_png(&px, w, h).unwrap()), w: w as i32, h: h as i32, app: "SnippingTool".into(), tags: vec!["design".into()], created: t - 400, used: t - 400, ..Default::default() }).unwrap();
+        add("fn main() { println!(\"Hello, world!\"); }", "notepad", 900, "", false, &["reading"]);
+        add("#2F6FDF", "msedge", 1500, "", false, &["design"]);
+        add("Water the herbs every two days and the cactus once a month", "notepad", 2400, "", false, &["garden"]);
+        add("https://en.wikipedia.org/wiki/Clipboard_(computing)", "msedge", 3300, "", false, &["reading"]);
+        add("C:\\Samples\\Garden plan.pdf\nC:\\Samples\\Seed list.xlsx", "explorer", 91_000, "", false, &["garden"]);
+        add("Pancakes: 250 g flour, 3 eggs, half a litre of milk", "notepad", 95_000, "", false, &["recipes"]);
+        for (i, x) in ["Rounded corners: 12 px for rows, 20 px for panels", "Plant the tulips in October", "https://doc.rust-lang.org/book/", "Lemon cake: 4 eggs, 200 g sugar, 2 lemons", "The quick brown fox jumps over the lazy dog"].iter().enumerate() { add(x, if i == 2 { "msedge" } else { "notepad" }, 200_000 + i as i64 * 9000, "", false, &[]); }
+        for i in 0..std::env::var("BG_COUNT").map_or(0, |n| n.parse().unwrap()) { add(&format!("Sample clip number {i}"), "notepad", 300_000 + i * 9000, "", false, &[]); }
     }
     /// Reads the clipboard apps installed on this PC into a throwaway folder and prints counts only.
     #[test]
