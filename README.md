@@ -27,9 +27,11 @@ Press Ctrl and the key left of 1 to open the window. If another program uses tha
 - **Paste.** Enter pastes, Shift+Enter pastes plain text and Space previews. F1 lists every shortcut.
 - **Keep.** Starred, tagged and annotated clips are never cleaned up. The + button writes a clip by hand, for something you paste often.
 - **Change.** Alt+T changes the text (case, trimming, JSON and more) or reads the text in an image, offline.
+- **Choose the size.** Settings > Data keeps 500, 1000, 5000 or 10000 clips, any number you write, or all of them. It asks before a smaller size deletes anything.
+- **Choose the folder.** Settings > Data > Change moves the history and its backups to another folder on this PC. If you pick a folder that a cloud service copies, your clips go there too; use it from one PC at a time.
 - **Move your history.** Settings > Data imports from the Windows clipboard history, CopyQ, Ditto, PasteBar, ClipClip and exported files. It exports JSON and CSV, and backs up everything to one file.
 
-Likely passwords are hidden on screen, and clips that password managers mark as private are not saved. The history in `%LOCALAPPDATA%\Quiet Copy` is not encrypted, so anyone who can open your Windows account can read it.
+Likely passwords are hidden on screen, and clips that password managers mark as private are not saved. The history is in `%LOCALAPPDATA%\Quiet Copy` unless you choose another folder in Settings. It is not encrypted, so anyone who can open that folder can read it.
 
 Quiet Copy uses about 3 MB of memory after it starts, about 23 MB once its window has been used and closed, and no measurable CPU time while idle.
 

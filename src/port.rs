@@ -468,6 +468,34 @@ mod tests {
         println!("Windows history: {:?}", r.map(|v| (v.len(), v.iter().flatten().filter(|c| c.kind == Kind::Text).count(), v.iter().flatten().filter(|c| c.kind == Kind::Image).count(), v.iter().flatten().all(|c| (now() - c.used).abs() < 86_400 * 60))));
     }
     #[test]
+    fn moves_to_another_folder() {
+        use crate::store::{data_folder, set_data_folder};
+        let d = Dir::new("mv");
+        let (home, to) = (d.0.join("home"), d.0.join("new"));
+        let s = Store::open(&home).unwrap();
+        sample(&s);
+        s.daily_backup().unwrap();
+        let want = all(&s);
+        let new = s.copy_to(&to).unwrap();
+        assert!(s.copy_to(&to).is_err(), "an existing history is never replaced");
+        assert!(crate::store::has_history(&home), "the first one stays until it is removed");
+        set_data_folder(&home, &to).unwrap();
+        assert!(s.remove());
+        assert_eq!(data_folder(&home), to);
+        assert_eq!(all(&new), want);
+        assert_eq!(std::fs::read_dir(to.join("backups")).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "only the pointer is left");
+        // A backup with the same name stops the move and leaves both sides as they were.
+        std::fs::create_dir_all(home.join("backups")).unwrap();
+        let name = std::fs::read_dir(to.join("backups")).unwrap().next().unwrap().unwrap().file_name();
+        std::fs::write(home.join("backups").join(&name), b"mine").unwrap();
+        assert!(new.copy_to(&home).is_err() && !crate::store::has_history(&home));
+        assert_eq!(std::fs::read(home.join("backups").join(&name)).unwrap(), b"mine");
+        set_data_folder(&home, &home).unwrap();
+        assert_eq!(data_folder(&home), home);
+        assert!(Store::open_existing(&d.0.join("unplugged")).is_err());
+    }
+    #[test]
     fn list_and_undo() {
         let d = Dir::new("ls");
         let s = Store::open(&d.0).unwrap();

@@ -1,5 +1,5 @@
 Quiet Copy
-Version 1.0.0
+Version 1.1.0
 Built by Yamen Alshafai
 Designer on GitHub: https://github.com/y-alshafai
 
@@ -20,12 +20,13 @@ Windows.
 
 PRIVACY
 
-Everything stays on this PC, in %LOCALAPPDATA%\Quiet Copy. There is no
-account, telemetry or internet connection. The history is not encrypted.
+Everything stays on this PC, in %LOCALAPPDATA%\Quiet Copy or in the folder
+you choose in Settings. There is no account, telemetry or internet
+connection. The history is not encrypted.
 
 REMOVE
 
 Turn off Start with Windows, quit from the notification area and delete the
-program. Delete the folder above to remove your history as well.
+program. Delete the data folder to remove your history as well.
 
 Apache License 2.0. Credits are in NOTICE and ThirdPartyNotices.txt.

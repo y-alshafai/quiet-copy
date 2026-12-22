@@ -380,6 +380,13 @@ pub fn pick_file(hwnd: HWND, save: Option<&str>, types: &[(&str, &str)]) -> Opti
     }
 }
 
+pub fn is_network(p: &std::path::Path) -> bool {
+    let p = p.to_string_lossy();
+    if p.starts_with("\\\\") { return true; }
+    let root = wide(&p.chars().take(3).collect::<String>());
+    unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(PCWSTR(root.as_ptr())) == 4 } // DRIVE_REMOTE
+}
+
 /// Any picture Windows can read, as PNG.
 pub fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let (c, ..) = decode(bytes, &GUID_WICPixelFormat32bppBGRA, 16_000, 16_000).ok()?;

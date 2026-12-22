@@ -2,8 +2,8 @@
 1 ICON "icon.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -11,7 +11,7 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Quiet Copy"
       VALUE "ProductName", "Quiet Copy"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "ProductVersion", "1.1.0"
       VALUE "LegalCopyright", "Apache License 2.0. Credits are in the NOTICE file"
     END
   END

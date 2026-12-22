@@ -74,8 +74,16 @@ fn start() -> Res<()> {
             return Ok(());
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let dir = match custom { Some(d) => d, None => PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("The LOCALAPPDATA folder is not set")?).join("Quiet Copy") };
-        let store = Store::open(&dir).map_err(|x| format!("The history in {} cannot be opened: {x}", dir.display()))?;
+        let home = match custom { Some(d) => d, None => PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("The LOCALAPPDATA folder is not set")?).join("Quiet Copy") };
+        let store = loop {
+            let dir = store::data_folder(&home);
+            let Err(x) = (match if dir == home { Store::open(&dir) } else { Store::open_existing(&dir) } { Ok(s) => break s, x => x }) else { unreachable!() };
+            let x = format!("The history in {} cannot be opened: {x}", dir.display());
+            if dir == home { return Err(x); }
+            // An unplugged drive must not look like an empty history.
+            let t = sys::wide(&format!("{x}\n\nTry Again: connect the drive first.\nContinue: use the standard folder from now on. The other history stays where it is.\nCancel: close Quiet Copy."));
+            match MessageBoxW(None, PCWSTR(t.as_ptr()), w!("Quiet Copy"), MB_CANCELTRYCONTINUE | MB_ICONWARNING) { IDTRYAGAIN => {} IDCONTINUE => store::set_data_folder(&home, &home)?, _ => return Ok(()) }
+        };
         let _ = store.purge_deleted();
 
         let inst: HINSTANCE = GetModuleHandleW(None).map_err(e)?.into();
@@ -83,6 +91,7 @@ fn start() -> Res<()> {
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, class, w!("Quiet Copy"), WS_POPUP | WS_THICKFRAME, 0, 0, 760, 600, None, None, Some(inst), None).map_err(e)?;
         let mut app = App::new(hwnd, store)?;
+        app.home = home;
         let quiet = test && show; // a test window also leaves the shortcut, the clipboard and the tray alone
         let bound = quiet || app.bind();
         app.upkeep();
@@ -215,12 +224,13 @@ fn effect(hwnd: HWND, f: Fx) {
                 File::Csv => sys::pick_file(hwnd, Some(&format!("clipboard-{day}")), &[CSV]),
                 File::Backup => sys::pick_file(hwnd, Some(&format!("quiet-copy-{day}")), &[BACKUP]),
                 File::Restore => sys::pick_file(hwnd, None, &[BACKUP]),
-                File::Folder => sys::pick_file(hwnd, None, &[]),
+                File::Folder | File::Data => sys::pick_file(hwnd, None, &[]),
                 File::Import => sys::pick_file(hwnd, None, &[("Clipboard histories", "*.json;*.csv;*.txt;*.bgbackup;*.db;*.data"), ("All files", "*.*")]),
             };
             WIN.with(|x| x.borrow_mut().modal = false);
             let Some(p) = p else { return };
             with(|a| {
+                if matches!(k, File::Data) { return a.change_folder(p); }
                 a.say("Working…");
                 a.job(move |s| {
                     let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -231,6 +241,7 @@ fn effect(hwnd: HWND, f: Fx) {
                         File::Restore => format!("Restored {} clips. The previous history is in the backups folder", s.restore(&p)?),
                         File::Folder => port::folder(s, &p)?.text(),
                         File::Import => port::import(s, &p)?.text(),
+                        File::Data => return Ok(Done::default()), // handled above
                     };
                     Ok(Done { toast, settings: matches!(k, File::Restore | File::Import | File::Folder), text: None })
                 });

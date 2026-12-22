@@ -63,12 +63,41 @@ impl Default for Settings {
 
 pub fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
 
+/// Clips that may be removed to save room.
+const KEEP: &str = "starred=0 AND note='' AND id NOT IN(SELECT clip FROM clip_tags)";
+const DB: &str = "history.db";
+const POINTER: &str = "data-folder.txt";
+
+/// The folder with the history: the standard one, or the one its pointer file names.
+pub fn data_folder(home: &Path) -> PathBuf {
+    std::fs::read_to_string(home.join(POINTER)).ok().map(|t| PathBuf::from(t.trim())).filter(|p| p.is_absolute()).unwrap_or(home.into())
+}
+pub fn set_data_folder(home: &Path, dir: &Path) -> Res<()> {
+    let p = home.join(POINTER);
+    if dir == home { return match std::fs::remove_file(&p) { Err(x) if x.kind() != std::io::ErrorKind::NotFound => Err(e(x)), _ => Ok(()) }; }
+    std::fs::create_dir_all(home).map_err(e)?;
+    let tmp = p.with_extension("part");
+    std::fs::write(&tmp, dir.to_str().ok_or("Windows cannot store this folder name")?).map_err(e)?;
+    std::fs::rename(&tmp, &p).map_err(e)
+}
+pub fn has_history(dir: &Path) -> bool { dir.join(DB).exists() }
+
+/// Refuses anything that is not an undamaged Quiet Copy history.
+fn check(file: &Path) -> Res<()> {
+    let src = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(e)?;
+    let id: i32 = src.query_row("PRAGMA application_id", [], |r| r.get(0)).map_err(|_| "This is not a Quiet Copy history")?;
+    let v: i32 = src.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(e)?;
+    if id != APP_ID || v != 1 { return Err("This is not a Quiet Copy history".into()); }
+    let ok: String = src.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(e)?;
+    if ok == "ok" { Ok(()) } else { Err("The history file is damaged, nothing was changed".into()) }
+}
+
 pub struct Store { pub db: Connection, pub dir: PathBuf }
 
 impl Store {
     pub fn open(dir: &Path) -> Res<Store> {
         std::fs::create_dir_all(dir).map_err(e)?;
-        let db = Connection::open(dir.join("history.db")).map_err(e)?;
+        let db = Connection::open(dir.join(DB)).map_err(e)?;
         db.busy_timeout(Duration::from_secs(10)).map_err(e)?;
         // A small page cache: the history is read when the window opens, not kept in memory.
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA cache_size=-512;").map_err(e)?;
@@ -80,6 +109,12 @@ impl Store {
             for (i, t) in ["work", "personal", "code", "ideas"].iter().enumerate() { s.tag_id(t, Some(i as u8))?; }
         }
         Ok(s)
+    }
+    /// Opens a history that is already there, never an empty new one.
+    pub fn open_existing(dir: &Path) -> Res<Store> {
+        if !has_history(dir) { return Err("The folder or its drive is not available".into()); }
+        check(&dir.join(DB))?;
+        Store::open(dir)
     }
     pub fn count(&self, sql: &str) -> Res<i64> { self.db.query_row(sql, [], |r| r.get(0)).map_err(e) }
 
@@ -208,9 +243,13 @@ impl Store {
     pub fn set_exe(&self, app: &str, exe: &str) { let _ = self.db.execute("INSERT OR REPLACE INTO apps VALUES(?1,?2)", [app, exe]); }
     pub fn exe(&self, app: &str) -> Option<String> { self.db.query_row("SELECT exe FROM apps WHERE name=?1", [app], |r| r.get(0)).ok() }
 
+    /// How many clips a limit would remove now.
+    pub fn over(&self, limit: u32) -> Res<i64> {
+        if limit == 0 { return Ok(0); }
+        self.count(&format!("SELECT max(0,count(*)-{limit}) FROM clips WHERE {KEEP} AND deleted IS NULL"))
+    }
     /// Removes the oldest clips over the limit. Starred, tagged and annotated clips always stay.
     pub fn prune(&self, limit: u32, secret_hours: u32) -> Res<()> {
-        const KEEP: &str = "starred=0 AND note='' AND id NOT IN(SELECT clip FROM clip_tags)";
         if limit > 0 {
             self.db.execute(&format!("DELETE FROM clips WHERE {KEEP} AND id IN(SELECT id FROM clips WHERE {KEEP} AND deleted IS NULL ORDER BY used DESC, id DESC LIMIT -1 OFFSET ?1)"), [limit]).map_err(e)?;
         }
@@ -240,16 +279,46 @@ impl Store {
         for p in old.iter().rev().skip(3) { let _ = std::fs::remove_file(p); }
         Ok(())
     }
+    /// Copies the history and its backups to an empty place and checks the copy. Nothing is removed here.
+    pub fn copy_to(&self, to: &Path) -> Res<Store> {
+        std::fs::create_dir_all(to).map_err(e)?;
+        if has_history(to) { return Err("This folder already has a history".into()); }
+        let mut made = vec![to.join(DB)];
+        let r = (|| {
+            self.backup(&made[0])?;
+            check(&made[0])?;
+            let new = Store::open(to)?;
+            for t in ["clips", "tags", "clip_tags", "apps", "settings"] {
+                let q = format!("SELECT count(*) FROM {t}");
+                if self.count(&q)? != new.count(&q)? { return Err("The copy was not complete, so nothing was moved".into()); }
+            }
+            for from in self.backups() {
+                let dir = to.join("backups");
+                std::fs::create_dir_all(&dir).map_err(e)?;
+                let p = dir.join(from.file_name().unwrap_or_default());
+                if p.exists() { return Err(format!("{} already exists", p.display())); }
+                made.push(p.clone());
+                std::fs::copy(&from, &p).map_err(e)?;
+            }
+            Ok(new)
+        })();
+        if r.is_err() { for p in &made { remove(p); } }
+        r
+    }
+    fn backups(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.dir.join("backups")).map(|d| d.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|x| x == "bgbackup")).collect()).unwrap_or_default()
+    }
+    /// Deletes this history after it was copied elsewhere. False if something could not be deleted.
+    pub fn remove(self) -> bool {
+        let (dir, files) = (self.dir.clone(), self.backups());
+        drop(self);
+        for p in files.iter().chain([&dir.join(DB)]) { remove(p); }
+        let _ = std::fs::remove_dir(dir.join("backups")); // only if nothing else is in it
+        !has_history(&dir) && files.iter().all(|p| !p.exists())
+    }
     /// Replaces everything with the backup in one transaction, after saving the current history next to it.
     pub fn restore(&self, from: &Path) -> Res<i64> {
-        {
-            let src = Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(e)?;
-            let id: i32 = src.query_row("PRAGMA application_id", [], |r| r.get(0)).map_err(|_| "This is not a Quiet Copy backup")?;
-            let v: i32 = src.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(e)?;
-            if id != APP_ID || v != 1 { return Err("This is not a Quiet Copy backup".into()); }
-            let ok: String = src.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(e)?;
-            if ok != "ok" { return Err("The backup file is damaged, nothing was changed".into()); }
-        }
+        check(from)?;
         let dir = self.dir.join("backups");
         std::fs::create_dir_all(&dir).map_err(e)?;
         self.backup(&dir.join(format!("before-restore-{}.bgbackup", now())))?;
@@ -265,6 +334,8 @@ impl Store {
         self.count("SELECT count(*) FROM clips WHERE deleted IS NULL")
     }
 }
+
+fn remove(p: &Path) { for x in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{x}", p.display())); } }
 
 fn file_names(paths: &str) -> String {
     let n: Vec<&str> = paths.lines().map(|p| p.trim_end_matches('\\').rsplit('\\').next().unwrap_or(p)).collect();

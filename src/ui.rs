@@ -6,6 +6,7 @@ use crate::store::{now, Clip, Filter, Kind, Res, Row, Settings, Store};
 use crate::text::{self, Query};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
@@ -18,6 +19,7 @@ pub const T_TOAST: usize = 2;
 pub const T_SECRET: usize = 3;
 pub const MIN: (f32, f32) = (520.0, 360.0);
 pub const START: (f32, f32) = (880.0, 640.0);
+static JOBS: AtomicUsize = AtomicUsize::new(0); // background work that has the history open
 const M: f32 = 16.0; // outer margin
 const ROW: f32 = 52.0;
 const HEAD: f32 = 32.0;
@@ -57,11 +59,11 @@ pub enum Act {
     Block, Close, Row(usize), Star(usize), Del(usize), Tab(usize), Clear, Focus, More, NewClip, AppsMenu, TagsMenu, Help, Pause, Pin, Settings, Back, Item(usize), Ctl(usize, usize),
     Paste, PastePlain, Copy, ToggleStar, EditTags, Note, Preview, Transform, OpenLink, OpenImage, ShowFile, Ocr, Exclude(String), Include(String), Delete,
     Tr(usize), App(Option<String>), Tag(Option<i64>), SetTag(i64), NewTag, MergeMenu, Merge(&'static str), Uncheck, Reveal, Zoom,
-    ThemeMenu, Theme(u8), LimitMenu, Limit(u32), SecretMenu, SecretHours(u32), Toggle(Opt), Capture, RenameTag(i64), ColorTag(i64), DropTag(i64), DropTagNow(i64), AddTag, TagRow(usize), ManageTags,
+    ThemeMenu, Theme(u8), LimitMenu, Limit(u32), LimitNow(u32), LimitAsk, ChangeFolder, UseFolder(std::path::PathBuf), SecretMenu, SecretHours(u32), Toggle(Opt), Capture, RenameTag(i64), ColorTag(i64), DropTag(i64), DropTagNow(i64), AddTag, TagRow(usize), ManageTags,
     ExportJson, ExportCsv, Backup, Restore, ImportFile, ImportMenu, ImportFrom(usize), OpenFolder, Scrollbar, ClearMenu, ClearAll, Undo, Profile, Ok,
 }
 #[derive(Clone, PartialEq, Debug)]
-pub enum File { Json, Csv, Backup, Restore, Import, Folder }
+pub enum File { Json, Csv, Backup, Restore, Import, Folder, Data }
 pub enum Fx { Hide, Paste { hide: bool }, Dialog(File), Open(String), Reveal(String), Resize }
 
 /// What a worker thread sends back.
@@ -117,7 +119,7 @@ impl Ease {
 }
 
 pub struct App {
-    pub hwnd: HWND, pub store: Store, pub set: Settings, pub gfx: Gfx, pub fx: Vec<Fx>, pub paused: bool, pub pinned: bool, pub visible: bool, pub autostart: bool,
+    pub hwnd: HWND, pub store: Store, pub home: std::path::PathBuf, pub set: Settings, pub gfx: Gfx, pub fx: Vec<Fx>, pub paused: bool, pub pinned: bool, pub visible: bool, pub autostart: bool,
     pub size: (f32, f32), pal: Pal, view: View, rows: Vec<Row>, counts: [i64; 7], tags: Vec<(i64, String, u8, i64)>, apps: Vec<(String, i64)>,
     lines: Vec<(f32, f32, Result<usize, String>)>, sel: usize, checked: Vec<i64>, search: Field, err: Option<String>, in_list: bool, app: Option<String>, tag: Option<i64>,
     pop: Option<Pop>, toast: Option<(String, bool)>, undo: Vec<i64>, reveal: HashSet<i64>, pv: Option<Pv>, stab: usize, ssel: (usize, usize),
@@ -130,7 +132,7 @@ impl App {
     pub fn new(hwnd: HWND, store: Store) -> Res<App> {
         let set = store.settings();
         Ok(App {
-            hwnd, gfx: Gfx::new().map_err(crate::store::e)?, pal: palette(set.theme), store, set, fx: vec![], paused: false, pinned: false, visible: false, autostart: false, size: START, view: View::List, rows: vec![],
+            hwnd, gfx: Gfx::new().map_err(crate::store::e)?, pal: palette(set.theme), home: store.dir.clone(), store, set, fx: vec![], paused: false, pinned: false, visible: false, autostart: false, size: START, view: View::List, rows: vec![],
             counts: [0; 7], tags: vec![], apps: vec![], lines: vec![], sel: 0, checked: vec![], search: Field::default(), err: None, in_list: false, app: None, tag: None, pop: None, toast: None, undo: vec![],
             reveal: HashSet::new(), pv: None, stab: 0, ssel: (0, 0), mouse: (-1.0, -1.0), hits: Default::default(), live: Cell::new(true), tip: Default::default(), drag: None, grab: None, hot: None, icons: Default::default(), thumbs: Default::default(),
             scroll: Ease::default(), e_sel: Ease::default(), e_nav: Ease::default(), e_pop: Ease::default(), e_view: Ease { v: 1.0, to: 1.0 }, last: 0, ticking: false, high: None, hotkey: String::new(),
@@ -207,8 +209,10 @@ impl App {
 
     pub fn job(&self, f: impl FnOnce(&Store) -> Res<Done> + Send + 'static) {
         let (dir, hwnd) = (self.store.dir.clone(), self.hwnd.0 as isize);
+        JOBS.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
             let d = Store::open(&dir).and_then(|s| f(&s)).unwrap_or_else(|x| Done { toast: x, ..Default::default() });
+            JOBS.fetch_sub(1, Ordering::SeqCst);
             crate::post_done(hwnd, d);
         });
     }
@@ -220,6 +224,32 @@ impl App {
         }
         if self.visible { self.refresh(); }
         if !d.toast.is_empty() { self.say(d.toast); }
+    }
+    /// Moves the history to another folder, or asks first when that folder already has one.
+    /// shortcut: the window waits during the copy so no new clip is missed, move it to a thread if histories reach gigabytes
+    pub fn change_folder(&mut self, picked: std::path::PathBuf) {
+        // Among other files, the history gets a folder of its own.
+        let to = if crate::store::has_history(&picked) || std::fs::read_dir(&picked).is_ok_and(|mut d| d.next().is_none()) { picked } else { picked.join("Quiet Copy") };
+        if JOBS.load(Ordering::SeqCst) > 0 { return self.say("Wait until the current task has finished, then try again"); }
+        if std::fs::canonicalize(&to).is_ok_and(|a| std::fs::canonicalize(&self.store.dir).is_ok_and(|b| a == b)) { return self.say("The history is already in this folder"); }
+        // The history file cannot be shared safely over a network.
+        if crate::sys::is_network(&to) { return self.say("Choose a folder on a drive of this PC, not on a network"); }
+        if crate::store::has_history(&to) {
+            let at = self.mouse;
+            return self.menu("This folder has a history", at, vec![item('\u{e8b7}', "Use it, and leave the current one where it is", "", Act::UseFolder(to)), item('\u{e711}', "Cancel", "", Act::Close)]);
+        }
+        let new = match self.store.copy_to(&to) { Ok(s) => s, Err(x) => return self.say(x) };
+        if let Err(x) = crate::store::set_data_folder(&self.home, &to) { new.remove(); return self.say(x); }
+        let gone = std::mem::replace(&mut self.store, new).remove();
+        self.say(if gone { "The history is now in the new folder" } else { "Moved, but an old file could not be deleted" });
+    }
+    fn use_folder(&mut self, to: std::path::PathBuf) {
+        let new = match Store::open_existing(&to) { Ok(s) => s, Err(x) => return self.say(x) };
+        if let Err(x) = crate::store::set_data_folder(&self.home, &to) { return self.say(x); }
+        self.store = new;
+        self.undo.clear(); self.checked.clear(); self.reveal.clear(); self.thumbs.borrow_mut().clear();
+        (self.pv, self.tag, self.app, self.sel) = (None, None, None, 0);
+        self.done(Done { settings: true, toast: "Now using the history in this folder".into(), text: None });
     }
     fn add_text(&mut self, t: String, star: bool) -> Res<()> {
         let n = now();
@@ -541,8 +571,14 @@ impl App {
             Act::Zoom => { if let Some(p) = &mut self.pv { p.zoom = if p.zoom.is_some() { None } else { Some(1.0) }; p.pan = (0.0, 0.0); } }
             Act::ThemeMenu => { let t = self.set.theme; self.menu("Theme", here, vec![radio("Same as Windows", t == 0, Act::Theme(0)), radio("Porcelain (light)", t == 1, Act::Theme(1)), radio("Midnight (dark)", t == 2, Act::Theme(2))]); }
             Act::Theme(t) => { self.set.theme = t; self.save(); self.retheme(); }
-            Act::LimitMenu => { let l = self.set.limit; self.menu("Keep", here, [500, 1000, 5000, 0].map(|n| radio(limit_name(n), l == n, Act::Limit(n))).into()); }
-            Act::Limit(n) => { self.set.limit = n; self.save(); self.upkeep(); self.refresh(); }
+            Act::LimitMenu => { let l = self.set.limit; self.menu("Keep", here, LIMITS.iter().map(|&n| radio(limit_name(n), l == n, Act::Limit(n))).chain([radio("Another number…", !LIMITS.contains(&l), Act::LimitAsk)]).collect()); }
+            Act::LimitAsk => { let l = self.set.limit; self.ask("History size", "The number of clips to keep, from 1 to 1,000,000", &if l == 0 { String::new() } else { l.to_string() }, Act::LimitAsk); }
+            Act::Limit(n) => match self.store.over(n) {
+                Ok(0) => self.run(Act::LimitNow(n)),
+                Ok(gone) => self.menu(&format!("Delete {gone} older clip{}?", if gone == 1 { "" } else { "s" }), here, vec![item('\u{e74d}', format!("Delete, and keep {}", limit_name(n)), "", Act::LimitNow(n)), item('\u{e711}', "Cancel", "", Act::Close)]),
+                Err(x) => self.say(x),
+            },
+            Act::LimitNow(n) => { self.set.limit = n; self.save(); self.upkeep(); self.refresh(); }
             Act::SecretMenu => { let l = self.set.secret_hours; self.menu("Delete passwords", here, [0, 1, 24, 168].map(|n| radio(secret_name(n), l == n, Act::SecretHours(n))).into()); }
             Act::SecretHours(n) => { self.set.secret_hours = n; self.save(); self.upkeep(); self.refresh(); }
             Act::Toggle(o) => {
@@ -580,6 +616,8 @@ impl App {
                 (1, None) => self.say("CopyQ was not found. Start it, then try again"),
                 _ => self.fx.push(Fx::Dialog(File::Import)),
             },
+            Act::ChangeFolder => self.fx.push(Fx::Dialog(File::Data)),
+            Act::UseFolder(p) => self.use_folder(p),
             Act::OpenFolder => { let d = self.store.dir.to_string_lossy().into_owned(); self.fx.push(Fx::Open(d)); }
             Act::Profile => self.fx.push(Fx::Open(PROFILE.into())),
             Act::ClearMenu => self.menu("Delete the history?", here, vec![item('\u{e74d}', "Delete, but keep starred, tagged and noted", "", Act::ClearAll), item('\u{e711}', "Cancel", "", Act::Close)]),
@@ -596,6 +634,12 @@ impl App {
 
     fn answer(&mut self) {
         let Some(Pop::Prompt { f, then, .. }) = self.pop.take() else { return };
+        if matches!(then, Act::LimitAsk) {
+            return match f.s.replace([' ', '\u{a0}', '\u{202f}', ','], "").parse() {
+                Ok(n @ 1..=1_000_000) => self.run(Act::Limit(n)),
+                _ => { self.ask("History size", "The number of clips to keep, from 1 to 1,000,000", &f.s, then); self.say("Write a number from 1 to 1,000,000"); }
+            };
+        }
         let r = match then {
             Act::NewClip => if f.s.trim().is_empty() { Ok(()) } else { self.add_text(f.s, true) },
             Act::AddTag => self.store.tag_id(&f.s, None).map(drop),
@@ -1236,7 +1280,8 @@ impl App {
                 row("Backup", "One file with clips, images, tags and settings", vec![b("Back up", Act::Backup), b("Restore", Act::Restore)]),
                 row("Daily backup", "Keeps the last three in the data folder", sw(s.auto_backup, Opt::AutoBackup)),
                 row("History size", "Starred, tagged and noted clips always stay", vec![b(&limit_name(s.limit), Act::LimitMenu)]),
-                row("Data", "Stored only on this PC, not encrypted", vec![b("Open folder", Act::OpenFolder), b("Delete history", Act::ClearMenu)]),
+                row("Data folder", &self.store.dir.to_string_lossy(), vec![b("Open", Act::OpenFolder), b("Change", Act::ChangeFolder)]),
+                row("Delete history", "Not encrypted on this PC. Kept until you delete it", vec![b("Delete", Act::ClearMenu)]),
             ],
             _ => vec![
                 row("Written in Rust", "One small native program. No browser runs inside it", vec![]),
@@ -1437,6 +1482,7 @@ impl App {
     }
 }
 
+const LIMITS: [u32; 5] = [500, 1000, 5000, 10_000, 0];
 const PROFILE: &str = "https://github.com/y-alshafai";
 /// What a clip is, in capitals.
 fn badge(r: &Row) -> &'static str {
@@ -1457,7 +1503,7 @@ const HELP: [(&str, &str); 22] = [
     ("Alt+T", "Transform text"), ("Shift+F10", "All actions for the clip"), ("Alt+Delete", "Delete"), ("Ctrl+Z", "Undo the last deletion"), ("Alt+P", "Keep the window open"),
 ];
 
-fn limit_name(n: u32) -> String { if n == 0 { "Unlimited".into() } else { format!("{n} clips") } }
+fn limit_name(n: u32) -> String { if n == 0 { "Unlimited".into() } else { format!("{n} clip{}", if n == 1 { "" } else { "s" }) } }
 fn secret_name(h: u32) -> String { match h { 0 => "Never".into(), 1 => "After 1 hour".into(), 24 => "After 1 day".into(), _ => format!("After {} days", h / 24) } }
 fn bytes(n: usize) -> String { if n < 1_000_000 { format!("{} KB", n.div_ceil(1000)) } else { format!("{:.1} MB", n as f32 / 1e6) } }
 /// `dated`: the list has no day headings, so older clips need their date.
@@ -1546,6 +1592,28 @@ mod tests {
             a.run(Act::Clear);
             a.run(Act::Tab(0));
             assert!(a.tag.is_none() && a.app.is_none());
+            // A written size asks before it deletes, and refuses what is not a number.
+            let write = |a: &mut App, t: &str| { a.run(Act::LimitAsk); if let Some(Pop::Prompt { f, .. }) = &mut a.pop { *f = Field::new(t); } a.run(Act::Ok); };
+            a.store.add(&Clip { text: "plain".into(), created: 50, used: 50, ..Default::default() }).unwrap();
+            a.store.add(&Clip { text: "older".into(), created: 49, used: 49, ..Default::default() }).unwrap();
+            for t in ["", "0", "12x", "9999999"] { write(&mut a, t); assert!(matches!(a.pop, Some(Pop::Prompt { .. })) && a.set.limit == 500, "{t}"); }
+            write(&mut a, "1 234");
+            assert!(a.pop.is_none() && a.set.limit == 1234);
+            write(&mut a, "1");
+            assert!(matches!(a.pop, Some(Pop::Menu { .. })) && a.set.limit == 1234 && a.store.ids().unwrap().len() == 42);
+            a.run(Act::Item(0));
+            assert_eq!((a.set.limit, a.store.ids().unwrap().len()), (1, 41));
+            a.set.limit = 500;
+            let plain = a.store.ids().unwrap()[0];
+            a.store.each(&[plain], "DELETE FROM clips WHERE id=?1").unwrap();
+            // The history follows to a chosen folder and keeps saving there.
+            let to = dir.join("moved/Quiet Copy");
+            std::fs::create_dir(dir.join("moved")).unwrap();
+            std::fs::write(dir.join("moved/other.txt"), b"mine").unwrap();
+            a.change_folder(dir.join("moved"));
+            assert!(a.store.dir == to && !crate::store::has_history(&dir) && crate::store::data_folder(&dir) == to);
+            assert_eq!(a.store.ids().unwrap().len(), 40);
+            a.refresh();
             // A tag can be made without a clip, put on one, taken off, and removed only after a question.
             a.size = START;
             a.run(Act::AddTag);
