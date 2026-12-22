@@ -1,0 +1,15 @@
+Quiet Copy
+A modified work based on Beetroot, rewritten in Rust in December 2026.
+
+Beetroot
+Copyright 2026 Max Nardit
+https://github.com/mnardit/beetroot-releases
+Licensed under the Apache License 2.0 (see LICENSE).
+
+What changed: the program was rewritten as one native Windows process without a web view, with a new
+interface, icon and storage format. Window moving and resizing, JSON and CSV import and export,
+migration from other clipboard managers, and backup and restore were added. The AI features, the
+other interface languages and the automatic updater were left out.
+This project is not made or endorsed by the author of Beetroot.
+
+The other open-source components are listed in ThirdPartyNotices.txt.

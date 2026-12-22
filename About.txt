@@ -1,0 +1,31 @@
+Quiet Copy
+Version 1.0.0
+Built by Yamen Alshafai
+Designer on GitHub: https://github.com/y-alshafai
+
+Quiet Copy remembers what you copy, so you can find it and paste it again.
+It keeps text, links, images and files in one searchable history, and lets
+you organise them with tags, notes and stars.
+
+Written in Rust. Made for Windows 11 on ARM: 100% native ARM64, with no
+emulation. It does not run on Intel or AMD PCs.
+
+START
+
+Extract the ZIP to a folder you will keep, then open QuietCopy.exe. It waits
+in the notification area by the clock. Press Ctrl and the key left of 1 to
+open it. If another program uses that shortcut, Quiet Copy adds Shift. You
+can choose your own in Settings, where you can also turn on Start with
+Windows.
+
+PRIVACY
+
+Everything stays on this PC, in %LOCALAPPDATA%\Quiet Copy. There is no
+account, telemetry or internet connection. The history is not encrypted.
+
+REMOVE
+
+Turn off Start with Windows, quit from the notification area and delete the
+program. Delete the folder above to remove your history as well.
+
+Apache License 2.0. Credits are in NOTICE and ThirdPartyNotices.txt.

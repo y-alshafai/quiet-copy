@@ -1,0 +1,23 @@
+name: Bug report
+description: Something in Quiet Copy does not work as expected
+body:
+  - type: markdown
+    attributes:
+      value: Remove personal text, paths and account names from what you write and from screenshots.
+  - type: input
+    id: version
+    attributes:
+      label: Quiet Copy version
+      description: Settings > About
+    validations: { required: true }
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and PC
+      placeholder: Windows 11 25H2, ARM64
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do, and what happened?
+    validations: { required: true }
